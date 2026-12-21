@@ -4,7 +4,6 @@
   "workspaces": {
     "": {
       "devDependencies": {
-        "eslint": "^9.19.0",
         "eslint-plugin-jsdoc": "^50.6.9",
       },
     },

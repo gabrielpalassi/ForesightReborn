@@ -13,3 +13,122 @@ singleQuote = true
 bracketSpacing = false
 arrowParens = "avoid"
 trailingComma = "es5"
+
+[lint]
+ignorePatterns = ["docs/**"]
+plugins = ["eslint-plugin-jsdoc"]
+
+[lint.globals]
+ARGV = "readonly"
+Debugger = "readonly"
+GIRepositoryGType = "readonly"
+globalThis = "readonly"
+imports = "readonly"
+Intl = "readonly"
+log = "readonly"
+logError = "readonly"
+print = "readonly"
+printerr = "readonly"
+window = "readonly"
+TextEncoder = "readonly"
+TextDecoder = "readonly"
+console = "readonly"
+setTimeout = "readonly"
+setInterval = "readonly"
+clearTimeout = "readonly"
+clearInterval = "readonly"
+global = "readonly"
+
+[lint.settings.jsdoc]
+mode = "typescript"
+
+[lint.rules]
+array-callback-return = "error"
+block-scoped-var = "error"
+camelcase = ["error", { properties = "never", allow = ["^vfunc_", "^on_"] }]
+consistent-return = "error"
+curly = ["error", "multi-or-nest", "consistent"]
+eqeqeq = ["error", "smart"]
+func-name-matching = "error"
+func-style = ["error", "declaration", { allowArrowFunctions = true }]
+"jsdoc/check-alignment" = "error"
+"jsdoc/check-param-names" = "error"
+"jsdoc/check-tag-names" = "error"
+"jsdoc/check-types" = "error"
+"jsdoc/implements-on-classes" = "error"
+"jsdoc/tag-lines" = ["error", "any", { startLines = 1 }]
+"jsdoc/require-jsdoc" = [
+  "error",
+  { exemptEmptyFunctions = true, publicOnly = { esm = true } },
+]
+"jsdoc/require-param" = "error"
+"jsdoc/require-param-name" = "error"
+"jsdoc/require-param-type" = "error"
+max-nested-callbacks = "error"
+no-array-constructor = "error"
+no-await-in-loop = "error"
+no-caller = "error"
+no-constant-condition = ["error", { checkLoops = false }]
+no-div-regex = "error"
+no-empty = ["error", { allowEmptyCatch = true }]
+no-extra-bind = "error"
+no-implicit-coercion = ["error", { allow = ["!!"] }]
+no-invalid-this = "error"
+no-iterator = "error"
+no-label-var = "error"
+no-lonely-if = "error"
+no-loop-func = "error"
+no-nested-ternary = "error"
+no-new-object = "error"
+no-new-wrappers = "error"
+no-octal-escape = "error"
+no-proto = "error"
+no-prototype-builtins = "off"
+no-restricted-globals = ["error", "window"]
+no-restricted-properties = [
+  "error",
+  { object = "imports", property = "format", message = "Use template strings" },
+  { object = "pkg", property = "initFormat", message = "Use template strings" },
+  { object = "Lang", property = "copyProperties", message = "Use Object.assign()" },
+  { object = "Lang", property = "bind", message = "Use arrow notation or Function.prototype.bind()" },
+  { object = "Lang", property = "Class", message = "Use ES6 classes" },
+]
+no-restricted-syntax = [
+  "error",
+  { selector = "MethodDefinition[key.name=\"_init\"] > FunctionExpression[params.length=1] > BlockStatement[body.length=1] CallExpression[arguments.length=1][callee.object.type=\"Super\"][callee.property.name=\"_init\"] > Identifier:first-child", message = "_init() that only calls super._init() is unnecessary" },
+  { selector = "MethodDefinition[key.name=\"_init\"] > FunctionExpression[params.length=0] > BlockStatement[body.length=1] CallExpression[arguments.length=0][callee.object.type=\"Super\"][callee.property.name=\"_init\"]", message = "_init() that only calls super._init() is unnecessary" },
+  { selector = "BinaryExpression[operator=\"instanceof\"][right.name=\"Array\"]", message = "Use Array.isArray()" },
+]
+no-return-assign = "error"
+no-return-await = "error"
+no-self-compare = "error"
+no-shadow = "error"
+no-shadow-restricted-names = "error"
+no-template-curly-in-string = "error"
+no-throw-literal = "error"
+no-undef-init = "error"
+no-unneeded-ternary = "error"
+no-unused-expressions = "error"
+no-unused-vars = [
+  "error",
+  { varsIgnorePattern = "(^unused|_$)", argsIgnorePattern = "^(unused|_)" },
+]
+no-useless-call = "error"
+no-useless-computed-key = "error"
+no-useless-concat = "error"
+no-useless-constructor = "error"
+no-useless-rename = "error"
+no-useless-return = "error"
+no-with = "error"
+object-shorthand = "error"
+operator-assignment = "error"
+prefer-arrow-callback = "error"
+prefer-numeric-literals = "error"
+prefer-promise-reject-errors = "error"
+prefer-rest-params = "error"
+prefer-spread = "error"
+prefer-template = "error"
+require-await = "error"
+symbol-description = "error"
+unicode-bom = "error"
+yoda = "error"
