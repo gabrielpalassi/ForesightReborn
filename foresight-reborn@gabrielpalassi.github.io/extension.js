@@ -10,55 +10,11 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as WindowManager from 'resource:///org/gnome/shell/ui/windowManager.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-// Window types that should trigger overview behavior
-const VALID_WINDOW_TYPES = [
+// Window types that can occupy a workspace
+const WORKSPACE_WINDOW_TYPES = [
     Meta.WindowType.NORMAL,
     Meta.WindowType.DIALOG,
     Meta.WindowType.MODAL_DIALOG,
-];
-
-// Patterns for temporary windows that should not trigger overview behavior
-const TEMPORARY_WINDOW_PATTERNS = [
-    // DBeaver splash screens
-    {
-        title: 'Progress Information',
-        wmClass: 'DBeaver',
-        appIds: ['io.dbeaver.DBeaver.Community'],
-        allowMissingAppId: true,
-    },
-    {
-        title: 'DBeaver',
-        wmClass: 'java',
-        appIds: ['io.dbeaver.DBeaver.Community'],
-        allowMissingAppId: true,
-    },
-    // Steam splash and launch screens
-    {
-        title: 'Steam',
-        wmClass: null,
-        appIds: ['com.valvesoftware.Steam'],
-        allowMissingAppId: true,
-    },
-    {
-        title: 'Launching...',
-        wmClass: 'steam',
-        appIds: ['com.valvesoftware.Steam'],
-        allowMissingAppId: true,
-    },
-    // Discord updater
-    {
-        title: 'Discord Updater',
-        wmClass: 'discord',
-        appIds: ['com.discordapp.Discord'],
-        allowMissingAppId: true,
-    },
-    // LibreOffice splash screen
-    {
-        titleRegex: /^LibreOffice \d+\.\d+$/,
-        wmClass: 'soffice',
-        appIds: ['org.libreoffice.LibreOffice'],
-        allowMissingAppId: true,
-    },
 ];
 
 class ForesightReborn {
@@ -112,7 +68,7 @@ class ForesightReborn {
         );
 
         for (const window of this._currentWorkspace.list_windows())
-            if (this._isTemporaryWindow(window)) this._watchTemporaryWindow(window);
+            if (this._isStartupWindow(window)) this._watchTemporaryWindow(window);
     }
 
     _disconnectWorkspaceSignals() {
@@ -128,15 +84,14 @@ class ForesightReborn {
         // Ignore windows not on current workspace
         if (workspace !== this._currentWorkspace) return;
 
-        // Ignore invalid or temporary windows
-        if (!this._isValidWindow(window, true)) return;
-
-        if (this._isTemporaryWindow(window)) {
-            // Recheck it if the application reuses this temporary window as
-            // its main window without emitting another window-added signal.
+        // Watch before checking eligibility. A splash may become a normal
+        // window without another window-added event.
+        if (this._isStartupWindow(window)) {
             this._watchTemporaryWindow(window);
             return;
         }
+
+        if (!this._isWorkspaceWindow(window, true)) return;
 
         // Hide overview when a new window appears (if we activated it)
         if (Main.overview.visible) this._hideOverview();
@@ -151,7 +106,7 @@ class ForesightReborn {
         this._unwatchTemporaryWindow(window);
 
         // Ignore invalid or temporary windows
-        if (!this._isValidWindow(window) || this._isTemporaryWindow(window)) return;
+        if (!this._isWorkspaceWindow(window)) return;
 
         // Use Shell's own exported animation duration. The compositor actor
         // may already be unavailable when window-removed is emitted, so its
@@ -164,7 +119,7 @@ class ForesightReborn {
         this._runAfterDelay(animationTime, () => {
             if (generation !== this._windowRemovalGeneration || !this._workspaceManager) return;
 
-            if (!this._workspaceHasValidWindows()) this._showOverview();
+            if (!this._workspaceIsOccupied()) this._showOverview();
         });
     }
 
@@ -187,10 +142,10 @@ class ForesightReborn {
     // Helper Methods
     //
 
-    _workspaceHasValidWindows() {
+    _workspaceIsOccupied() {
         return this._currentWorkspace
             .list_windows()
-            .some(window => this._isValidWindow(window) && !this._isTemporaryWindow(window));
+            .some(window => this._isWorkspaceWindow(window));
     }
 
     _isAppGridVisible() {
@@ -211,8 +166,11 @@ class ForesightReborn {
                 return;
             }
 
-            if (this._workspaceHasValidWindows() && !this._isAppGridVisible()) this._hideOverview();
-            else if (!Main.overview.visible) this._showOverview();
+            if (this._workspaceIsOccupied()) {
+                if (!this._isAppGridVisible()) this._hideOverview();
+            } else {
+                this._showOverview();
+            }
         });
     }
 
@@ -235,6 +193,9 @@ class ForesightReborn {
     }
 
     _showOverview() {
+        // A delayed close must never claim an overview the user already opened.
+        if (Main.overview.visible) return;
+
         Main.overview.show();
         this._overviewActivatedByForesightReborn = true;
     }
@@ -243,9 +204,9 @@ class ForesightReborn {
         if (this._overviewActivatedByForesightReborn) Main.overview.hide();
     }
 
-    _isValidWindow(window, isBeingAdded = false) {
+    _isWorkspaceWindow(window, isBeingAdded = false) {
         // Check if window type is valid
-        if (!VALID_WINDOW_TYPES.includes(window.get_window_type())) return false;
+        if (!WORKSPACE_WINDOW_TYPES.includes(window.get_window_type())) return false;
 
         // Skip hidden windows (except when first added, due to shortcut quirk)
         if (!isBeingAdded && window.is_hidden()) return false;
@@ -264,58 +225,28 @@ class ForesightReborn {
         return true;
     }
 
-    _isTemporaryWindow(window) {
-        const title = window.get_title();
-        const wmClass = window.get_wm_class();
-        const appIds = [window.get_sandboxed_app_id(), window.get_gtk_application_id()].filter(
-            appId => typeof appId === 'string' && appId.length > 0
-        );
-
-        return this._matchesTemporaryWindowPattern(title, wmClass, appIds);
-    }
-
-    _matchesTemporaryWindowPattern(title, wmClass, appIds) {
-        return TEMPORARY_WINDOW_PATTERNS.some(windowPattern => {
-            // Check title (exact match or regex)
-            const titleMatches = windowPattern.titleRegex
-                ? windowPattern.titleRegex.test(title)
-                : title === windowPattern.title;
-
-            // Check wmClass (exact match or null pattern)
-            const wmClassMatches = wmClass === windowPattern.wmClass;
-
-            // Native applications may expose no application ID, so patterns
-            // must explicitly opt in to matching by title and WM class alone.
-            const appIdMatches = appIds.length
-                ? appIds.some(appId => windowPattern.appIds.includes(appId))
-                : windowPattern.allowMissingAppId;
-
-            return titleMatches && wmClassMatches && appIdMatches;
-        });
+    _isStartupWindow(window) {
+        const type = window.get_window_type();
+        if (type === Meta.WindowType.SPLASHSCREEN) return true;
+        return WORKSPACE_WINDOW_TYPES.includes(type) && window.is_skip_taskbar();
     }
 
     _watchTemporaryWindow(window) {
-        // Some applications reuse a splash or updater Meta.Window for their
-        // main window instead of emitting window-added again. Watch the
-        // identity properties used by our temporary-window patterns so the
-        // window can be reclassified as soon as it stops matching. Once that
-        // happens, stop watching it and handle it like a newly added window.
         if (this._temporaryWindows.has(window)) return;
 
         const recheckWindow = () => {
             if (window.get_workspace() !== this._currentWorkspace) return;
-            if (this._isTemporaryWindow(window)) return;
+            if (this._isStartupWindow(window)) return;
 
             this._unwatchTemporaryWindow(window);
-            if (this._isValidWindow(window, true) && Main.overview.visible) this._hideOverview();
+            if (this._isWorkspaceWindow(window, true) && Main.overview.visible)
+                this._hideOverview();
         };
 
         window.connectObject(
-            'notify::title',
+            'notify::window-type',
             recheckWindow,
-            'notify::wm-class',
-            recheckWindow,
-            'notify::gtk-application-id',
+            'notify::skip-taskbar',
             recheckWindow,
             this
         );
