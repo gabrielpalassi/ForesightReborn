@@ -50,8 +50,7 @@ mock.module('resource:///org/gnome/shell/ui/windowManager.js', () => ({
 }));
 mock.module('resource:///org/gnome/shell/extensions/extension.js', () => ({Extension: class {}}));
 
-const {default: Extension} =
-    await import('../foresight-reborn@gabrielpalassi.github.io/extension.js');
+const {default: Extension} = await import('../src/extension.js');
 
 let extension, workspace;
 const redraws = new Set();
