@@ -29,7 +29,7 @@ Alternatively, install it directly from the GNOME Extensions website:
 
 Foresight Reborn supports GNOME Shell 46 through 51. Before installing, make sure the following tools are available:
 
-- Bun 1.4.4 (the version pinned in `package.json`)
+- Bun 1.5.0 (the version pinned in `package.json`)
 - The `gnome-extensions` command-line tool, usually provided by your distribution's GNOME Shell package
 
 Clone the repository, install the development dependencies, and build and install the extension:
@@ -65,11 +65,12 @@ bun run all                # build and reinstall in one step
 bun run start              # launch a nested GNOME Shell session
 bun run start:multimonitor # launch a nested session with two virtual monitors
 
+bun test                   # run the automated tests
 bun run fmt-lint           # check formatting and lint rules
 bun run fmt-lint:fix       # automatically fix formatting and lint issues
 ```
 
-After changing the extension, run `bun run all` before testing it. The nested multi-monitor session is useful for checking workspace behavior with **Workspaces on primary display only** enabled.
+Run `bun run all` before testing changes in a nested GNOME Shell session. The nested multi-monitor session is useful for checking workspace behavior with **Workspaces on primary display only** enabled.
 
 ## Contributing
 
@@ -78,7 +79,7 @@ Contributions are welcome. The expected development flow is:
 1. Fork the repository and create a focused branch from the latest default branch.
 2. Install dependencies with `bun install --frozen-lockfile`.
 3. Make your changes, keeping each pull request limited to one clear concern.
-4. Run `bun run fmt-lint` and fix any reported formatting or lint issues.
+4. Run `bun test` and `bun run fmt-lint`. Fix any test failures, formatting issues, or lint errors.
 5. Run `bun run all`, then test the extension in a nested GNOME Shell session with `bun run start` or `bun run start:multimonitor` as appropriate.
 6. Commit the changes and open a pull request describing what changed, why it changed, and how it was tested.
 
