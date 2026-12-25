@@ -4,11 +4,14 @@
 // Foresight was based on Show Application View When Workspace Empty by fawtytoo:
 // https://github.com/fawtytoo/GnomeShellExtensions
 
+import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Gio from 'gi://Gio';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as WindowManager from 'resource:///org/gnome/shell/ui/windowManager.js';
-import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+import {WorkspaceZoom} from './workspaceZoom.js';
 
 // Window types that can occupy a workspace
 const WORKSPACE_WINDOW_TYPES = [
@@ -29,6 +32,30 @@ class ForesightReborn {
         this._closeAnimationTimeoutIds = new Set();
         this._mutterSettings = Gio.Settings.new('org.gnome.mutter');
 
+        this._zoom = new WorkspaceZoom(
+            workspace => workspace && !this._workspaceIsOccupied(workspace),
+            () => this._overviewActivatedByForesightReborn
+        );
+        this._injections = new InjectionManager();
+        this._injections.overrideMethod(Main.overview, 'toggle', original => () => {
+            // Shell handles sticky keys and double taps before calling toggle.
+            // Clicks and the hot corner also call toggle, outside overlay-key.
+            if (
+                this._overviewActivatedByForesightReborn &&
+                Main.overview.visible &&
+                !Main.overview.animationInProgress &&
+                !this._isAppGridVisible() &&
+                !Main.overview.searchController.searchActive &&
+                !this._zoom.switching
+            ) {
+                const hint = GObject.signal_get_invocation_hint(global.display);
+                if (hint && GObject.signal_name(hint.signal_id) === 'overlay-key') {
+                    Main.overview.dash.showAppsButton.checked = true;
+                    return;
+                }
+            }
+            original.call(Main.overview);
+        });
         this._connectSignals();
     }
 
@@ -47,7 +74,10 @@ class ForesightReborn {
 
         Main.overview.connectObject(
             'hidden',
-            () => (this._overviewActivatedByForesightReborn = false),
+            () => {
+                this._zoom.stopReturn();
+                this._overviewActivatedByForesightReborn = false;
+            },
             this
         );
     }
@@ -119,7 +149,10 @@ class ForesightReborn {
         this._runAfterDelay(animationTime, () => {
             if (generation !== this._windowRemovalGeneration || !this._workspaceManager) return;
 
-            if (!this._workspaceIsOccupied()) this._showOverview();
+            if (this._workspaceIsOccupied()) return;
+            if (this._zoom.switching)
+                this._checkWorkspaceSwitchComplete(++this._workspaceSwitchGeneration);
+            else this._showOverview();
         });
     }
 
@@ -142,10 +175,16 @@ class ForesightReborn {
     // Helper Methods
     //
 
-    _workspaceIsOccupied() {
-        return this._currentWorkspace
+    _workspaceIsOccupied(workspace = this._currentWorkspace) {
+        // Mutter hides windows on inactive workspaces until a swipe commits.
+        // Minimized windows should still count as hidden during the preview.
+        const inactive = workspace !== this._currentWorkspace;
+        return workspace
             .list_windows()
-            .some(window => this._isWorkspaceWindow(window));
+            .some(
+                window =>
+                    (!inactive || !window.minimized) && this._isWorkspaceWindow(window, inactive)
+            );
     }
 
     _isAppGridVisible() {
@@ -161,13 +200,14 @@ class ForesightReborn {
             // completion signal. This internal flag is used only to postpone
             // the check; if it disappears in a future Shell version, Foresight
             // Reborn safely falls back to checking on the next redraw.
-            if (Main.wm._switchInProgress) {
+            if (Main.wm._switchInProgress || this._zoom.switching) {
                 this._checkWorkspaceSwitchComplete(generation);
                 return;
             }
 
             if (this._workspaceIsOccupied()) {
-                if (!this._isAppGridVisible()) this._hideOverview();
+                this._zoom.cancel();
+                if (!this._isAppGridVisible() && !this._zoom.finishReturn()) this._hideOverview();
             } else {
                 this._showOverview();
             }
@@ -196,7 +236,7 @@ class ForesightReborn {
         // A delayed close must never claim an overview the user already opened.
         if (Main.overview.visible) return;
 
-        Main.overview.show();
+        if (!this._zoom.commit()) Main.overview.show();
         this._overviewActivatedByForesightReborn = true;
     }
 
@@ -204,12 +244,12 @@ class ForesightReborn {
         if (this._overviewActivatedByForesightReborn) Main.overview.hide();
     }
 
-    _isWorkspaceWindow(window, isBeingAdded = false) {
+    _isWorkspaceWindow(window, includeHidden = false) {
         // Check if window type is valid
         if (!WORKSPACE_WINDOW_TYPES.includes(window.get_window_type())) return false;
 
-        // Skip hidden windows (except when first added, due to shortcut quirk)
-        if (!isBeingAdded && window.is_hidden()) return false;
+        // Shortcut launches and swipe previews can involve temporarily hidden windows.
+        if (!includeHidden && window.is_hidden()) return false;
 
         // GNOME and applications use this standard hint for utility windows,
         // splash screens, and other windows that should not represent an open
@@ -283,6 +323,8 @@ class ForesightReborn {
     //
 
     destroy() {
+        this._injections.clear();
+        this._zoom.destroy();
         this._disconnectSignals();
         this._removeLaters();
         this._removeCloseAnimationTimeouts();
