@@ -32,16 +32,10 @@ const TEMPORARY_WINDOW_PATTERNS = [
         appIds: ['io.dbeaver.DBeaver.Community'],
         allowMissingAppId: true,
     },
-    // Steam splash and login screens
+    // Steam splash and launch screens
     {
         title: 'Steam',
         wmClass: null,
-        appIds: ['com.valvesoftware.Steam'],
-        allowMissingAppId: true,
-    },
-    {
-        title: 'Sign in to Steam',
-        wmClass: 'steam',
         appIds: ['com.valvesoftware.Steam'],
         allowMissingAppId: true,
     },
