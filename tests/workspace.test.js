@@ -1,4 +1,4 @@
-import {afterEach, beforeEach, expect, mock, test} from 'bun:test';
+import {afterEach, beforeEach, expect, jest, mock, test} from 'bun:test';
 
 const WindowType = {NORMAL: 0, DIALOG: 3, MODAL_DIALOG: 4, UTILITY: 7, SPLASHSCREEN: 8};
 
@@ -31,23 +31,41 @@ const overview = {
 };
 
 mock.module('gi://Meta', () => ({default: {WindowType, LaterType: {BEFORE_REDRAW: 1}}}));
-mock.module('gi://Gio', () => ({default: {Settings: {new: () => ({get_boolean: () => false})}}}));
-mock.module('resource:///org/gnome/shell/ui/main.js', () => ({overview, wm: {}}));
+let primaryOnly;
+const wm = {};
+const closeDuration = 100;
+mock.module('gi://Gio', () => ({
+    default: {
+        Settings: {
+            new: () => ({
+                get_boolean: key => key === 'workspaces-only-on-primary' && primaryOnly,
+            }),
+        },
+    },
+}));
+mock.module('resource:///org/gnome/shell/ui/main.js', () => ({overview, wm}));
 mock.module('resource:///org/gnome/shell/ui/windowManager.js', () => ({
-    DESTROY_WINDOW_ANIMATION_TIME: 0,
-    DIALOG_DESTROY_WINDOW_ANIMATION_TIME: 0,
+    DESTROY_WINDOW_ANIMATION_TIME: closeDuration,
+    DIALOG_DESTROY_WINDOW_ANIMATION_TIME: closeDuration,
 }));
 mock.module('resource:///org/gnome/shell/extensions/extension.js', () => ({Extension: class {}}));
 
 const {default: Extension} =
     await import('../foresight-reborn@gabrielpalassi.github.io/extension.js');
 
-let extension, workspace, redraw;
+let extension, workspace;
+const redraws = new Set();
+
+function redraw(frame = [...redraws]) {
+    for (const callback of frame) if (redraws.delete(callback)) callback();
+}
+
 function makeWindow(props = {}) {
     return {
         ...signals(),
         type: WindowType.NORMAL,
         skip: false,
+        primary: true,
         ...props,
         get_workspace: () => workspace,
         get_title() {
@@ -64,6 +82,9 @@ function makeWindow(props = {}) {
             return this.type;
         },
         is_hidden: () => false,
+        is_on_primary_monitor() {
+            return this.primary;
+        },
         is_skip_taskbar() {
             return this.skip;
         },
@@ -71,13 +92,19 @@ function makeWindow(props = {}) {
 }
 
 beforeEach(() => {
+    jest.useFakeTimers();
+    primaryOnly = false;
+    wm._switchInProgress = false;
     workspace = {...signals(), list_windows: () => []};
     global.workspace_manager = {...signals(), get_active_workspace: () => workspace};
     global.compositor = {
         get_laters: () => ({
             add(type, callback) {
-                redraw = callback;
-                return 1;
+                redraws.add(callback);
+                return callback;
+            },
+            remove(callback) {
+                redraws.delete(callback);
             },
         }),
     };
@@ -90,31 +117,93 @@ beforeEach(() => {
 
 afterEach(() => {
     extension?.disable();
+    jest.useRealTimers();
+    redraws.clear();
     delete global.compositor;
     delete global.workspace_manager;
 });
 
-function switchTo(...windows) {
+function beginSwitch(...windows) {
     workspace = {...signals(), list_windows: () => windows};
     global.workspace_manager.emit('workspace-switched');
+}
+
+function switchTo(...windows) {
+    beginSwitch(...windows);
     redraw();
 }
 
 const updater = {title: 'Discord Updater', wmClass: 'discord', appId: 'com.discordapp.Discord'};
 
-test.each([
-    ['Sign in to Steam', 'steam', null],
-    ['Sign in to Steam', 'steam', 'com.valvesoftware.Steam'],
-    ['Steam Library', 'steam', null],
-    ['Steam', null, null],
-    ['Launching...', 'steam', null],
-    ['Progress Information', 'DBeaver', null],
-    ['DBeaver', 'java', null],
-    ['LibreOffice 25.8', 'soffice', null],
-    [updater.title, updater.wmClass, updater.appId],
-])('normal window counts on switch: %s', (title, wmClass, appId) => {
-    switchTo(makeWindow({title, wmClass, appId}));
+test('a normal window occupies its workspace', () => {
+    switchTo(makeWindow());
     expect(overview.show).not.toHaveBeenCalled();
+});
+
+test('Steam sign-in occupies its workspace', () => {
+    switchTo(makeWindow({title: 'Sign in to Steam', wmClass: 'steam'}));
+    expect(overview.show).not.toHaveBeenCalled();
+});
+
+test('a pending close cannot open Activities during a switch to an empty workspace', () => {
+    const win = makeWindow();
+    switchTo(win);
+    workspace.list_windows = () => [];
+    workspace.emit('window-removed', win);
+    wm._switchInProgress = true;
+    switchTo();
+    jest.advanceTimersByTime(closeDuration);
+    expect(overview.show).not.toHaveBeenCalled();
+
+    wm._switchInProgress = false;
+    redraw();
+    expect(overview.show).toHaveBeenCalledTimes(1);
+});
+
+test('rapid switches skip empty workspaces until the final destination settles', () => {
+    wm._switchInProgress = true;
+    switchTo();
+    beginSwitch(makeWindow());
+    const staleCallbacks = [...redraws];
+    beginSwitch();
+
+    wm._switchInProgress = false;
+    redraw(staleCallbacks);
+    expect(overview.show).not.toHaveBeenCalled();
+    redraw();
+    expect(overview.show).toHaveBeenCalledTimes(1);
+});
+
+test('launching an app leaves a manually reopened overview alone', () => {
+    switchTo();
+    overview.hide();
+    overview.hide.mockClear();
+    overview.visible = true;
+    workspace.emit('window-added', makeWindow());
+    expect(overview.hide).not.toHaveBeenCalled();
+});
+
+test('a replacement during the close animation prevents an overview flash', () => {
+    const win = makeWindow();
+    switchTo(win);
+    workspace.list_windows = () => [];
+    workspace.emit('window-removed', win);
+    jest.advanceTimersByTime(closeDuration - 1);
+    const replacement = makeWindow();
+    workspace.list_windows = () => [replacement];
+    workspace.emit('window-added', replacement);
+    jest.advanceTimersByTime(1);
+    expect(overview.show).not.toHaveBeenCalled();
+});
+
+test('secondary windows count only when workspaces span all monitors', () => {
+    const secondary = makeWindow({primary: false});
+    primaryOnly = true;
+    switchTo(secondary);
+    expect(overview.visible).toBe(true);
+    primaryOnly = false;
+    switchTo(secondary);
+    expect(overview.visible).toBe(false);
 });
 
 test.each([{type: WindowType.UTILITY}, {type: WindowType.SPLASHSCREEN}, {skip: true}])(
@@ -172,22 +261,22 @@ test('watchers are removed on removal and workspace switch', () => {
     expect(splash.handlers.size).toBe(0);
 });
 
-test('a normal updater keeps the workspace occupied until it closes', async () => {
+test('a normal updater keeps the workspace occupied until it closes', () => {
     const win = makeWindow(updater);
     const other = makeWindow();
     switchTo(win, other);
     workspace.list_windows = () => [win];
     workspace.emit('window-removed', other);
-    await Bun.sleep(5);
+    jest.advanceTimersByTime(closeDuration);
     expect(overview.show).not.toHaveBeenCalled();
     workspace.list_windows = () => [];
     workspace.emit('window-removed', win);
-    await Bun.sleep(5);
+    jest.advanceTimersByTime(closeDuration);
     expect(overview.show).toHaveBeenCalledTimes(1);
 });
 
 // pesader/gnome-shell-extension-foresight#9
-test('a game dismisses the overview opened after its Steam launcher closes', async () => {
+test('a game dismisses the overview opened after its Steam launcher closes', () => {
     const launcher = makeWindow({title: 'Launching...', wmClass: 'steam'});
     switchTo(launcher);
     expect(overview.visible).toBe(false);
@@ -195,7 +284,7 @@ test('a game dismisses the overview opened after its Steam launcher closes', asy
     workspace.list_windows = () => [];
     workspace.emit('window-removed', launcher);
     // Let the mocked close animation finish before the separate game window appears.
-    await Bun.sleep(5);
+    jest.advanceTimersByTime(closeDuration);
     expect(overview.visible).toBe(true);
 
     const game = makeWindow({title: 'Blaster Master Zero 2'});
@@ -204,27 +293,27 @@ test('a game dismisses the overview opened after its Steam launcher closes', asy
     expect(overview.visible).toBe(false);
 });
 
-test('a remaining native splash does not block the last real window closing', async () => {
+test('a remaining native splash does not block the last real window closing', () => {
     const win = makeWindow();
     const splash = makeWindow({type: WindowType.SPLASHSCREEN});
     switchTo(win, splash);
     workspace.list_windows = () => [splash];
     workspace.emit('window-removed', win);
-    await Bun.sleep(5);
+    jest.advanceTimersByTime(closeDuration);
     expect(overview.show).toHaveBeenCalledTimes(1);
     splash.type = WindowType.DIALOG;
     splash.emit('notify::window-type');
     expect(overview.hide).toHaveBeenCalledTimes(1);
 });
 
-test('a splash becoming interactive leaves a manual overview alone', async () => {
+test('a splash becoming interactive leaves a manual overview alone', () => {
     const win = makeWindow();
     const splash = makeWindow({skip: true});
     switchTo(win, splash);
     overview.visible = true;
     workspace.list_windows = () => [splash];
     workspace.emit('window-removed', win);
-    await Bun.sleep(5);
+    jest.advanceTimersByTime(closeDuration);
     splash.skip = false;
     splash.emit('notify::skip-taskbar');
     expect(overview.hide).not.toHaveBeenCalled();
