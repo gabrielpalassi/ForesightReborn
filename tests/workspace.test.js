@@ -20,6 +20,11 @@ function signals() {
 
 const overview = {
     ...signals(),
+    toggle() {
+        if (this.visible) this.hide();
+        else this.show();
+    },
+    searchController: {searchActive: false},
     dash: {showAppsButton: {checked: false}},
     show: mock(() => {
         overview.visible = true;
@@ -30,6 +35,13 @@ const overview = {
     }),
 };
 
+let displaySignal;
+mock.module('gi://GObject', () => ({
+    default: {
+        signal_get_invocation_hint: () => displaySignal && {signal_id: displaySignal},
+        signal_name: id => id,
+    },
+}));
 mock.module('gi://Meta', () => ({default: {WindowType, LaterType: {BEFORE_REDRAW: 1}}}));
 let primaryOnly;
 const wm = {};
@@ -43,12 +55,22 @@ mock.module('gi://Gio', () => ({
         },
     },
 }));
-mock.module('resource:///org/gnome/shell/ui/main.js', () => ({overview, wm}));
+const layoutManager = {primaryIndex: 0, showOverview: mock(() => {}), hideOverview: mock(() => {})};
+mock.module('resource:///org/gnome/shell/ui/main.js', () => ({overview, wm, layoutManager}));
 mock.module('resource:///org/gnome/shell/ui/windowManager.js', () => ({
     DESTROY_WINDOW_ANIMATION_TIME: closeDuration,
     DIALOG_DESTROY_WINDOW_ANIMATION_TIME: closeDuration,
 }));
-mock.module('resource:///org/gnome/shell/extensions/extension.js', () => ({Extension: class {}}));
+mock.module('resource:///org/gnome/shell/extensions/extension.js', () => ({
+    Extension: class {},
+    InjectionManager: class {
+        overrideMethod(target, name, create) {
+            const original = target[name];
+            this.clear = () => (target[name] = original);
+            target[name] = create(original);
+        }
+    },
+}));
 
 const {default: Extension} = await import('../src/extension.js');
 
@@ -92,6 +114,8 @@ function makeWindow(props = {}) {
 
 beforeEach(() => {
     jest.useFakeTimers();
+    displaySignal = null;
+    overview.searchController.searchActive = false;
     primaryOnly = false;
     wm._switchInProgress = false;
     workspace = {...signals(), list_windows: () => []};
@@ -119,6 +143,11 @@ afterEach(() => {
     jest.useRealTimers();
     redraws.clear();
     delete global.compositor;
+    delete overview._overview;
+    delete overview._gestureUpdate;
+    delete overview._gestureEnd;
+    delete wm._workspaceAnimation;
+    overview.dash.showAppsButton.checked = false;
     delete global.workspace_manager;
 });
 
@@ -324,4 +353,212 @@ test('disabling disconnects startup signals', () => {
     extension.disable();
     extension = null;
     expect(splash.handlers.size).toBe(0);
+});
+
+function setupZoom() {
+    extension.disable();
+    const position = {...signals(), value: 0, get_transition: () => null};
+    const state = {value: 0, get_transition: () => null};
+    const display = {_workspacesViews: [], _gestureActive: false};
+    const controls = {
+        _workspaceAdjustment: position,
+        _stateAdjustment: state,
+        _workspacesDisplay: display,
+        prepareToEnterOverview: mock(() => {}),
+        prepareToLeaveOverview: mock(() => {}),
+    };
+    overview._overview = {controls};
+    overview._gestureUpdate = mock(() => (overview.visible = true));
+    overview._gestureEnd = mock(() => (state.gestureInProgress = false));
+    wm._workspaceAnimation = {};
+    extension.enable();
+
+    const origin = workspace;
+    const destination = {...signals(), list_windows: () => []};
+    const spaces = [origin, destination];
+    global.workspace_manager.get_workspace_by_index = i => spaces[i];
+    const group = {
+        ...signals(),
+        index: 0,
+        opacity: 255,
+        getSnapPoints: () => [0, 1],
+        findClosestWorkspace: point => spaces[Math.round(point)],
+    };
+    function move(p) {
+        group.progress = p;
+        position.value = p;
+        position.emit('notify::value');
+    }
+    function activate(ws) {
+        workspace = ws;
+        global.workspace_manager.emit('workspace-switched');
+    }
+    function finish() {
+        wm._workspaceAnimation._switchData = null;
+        group.emit('destroy');
+        redraw();
+    }
+    return {position, state, display, group, origin, destination, move, activate, finish};
+}
+
+test('a desktop swipe tracks both directions and can cancel without switching', () => {
+    const {group, move, state, finish} = setupZoom();
+    wm._workspaceAnimation._switchData = {monitors: [group]};
+    move(0.75);
+    expect(state.value).toBe(0.75);
+    expect(overview.visible).toBe(false);
+    move(0.25);
+    expect(state.value).toBe(0.25);
+    move(0);
+    finish();
+    expect(state.gestureInProgress).toBe(false);
+    expect(overview._gestureUpdate).not.toHaveBeenCalled();
+    expect(layoutManager.hideOverview).toHaveBeenCalled();
+});
+
+test('a discrete switch hands off the zoom once, after the workspace grab ends', () => {
+    const {group, move, state, activate, destination, finish} = setupZoom();
+    activate(destination);
+    wm._workspaceAnimation._switchData = {monitors: [group], inProgress: true};
+    move(0.5);
+    expect(state.value).toBe(0.5);
+    redraw();
+    expect(overview.visible).toBe(false);
+    move(1);
+    finish();
+    expect(overview._gestureEnd).toHaveBeenCalledWith(null, 0, 1);
+    expect(overview.show).not.toHaveBeenCalled();
+    destination.emit('window-added', makeWindow());
+    expect(overview.hide).toHaveBeenCalledTimes(1);
+});
+
+test('inactive windows count during swipes even when Mutter hides them', () => {
+    const {group, move, state, destination, display, origin, activate} = setupZoom();
+    destination.list_windows = () => [makeWindow({is_hidden: () => true})];
+    wm._workspaceAnimation._switchData = {monitors: [group]};
+    move(0.5);
+    expect(state.value).toBe(0);
+    wm._workspaceAnimation._switchData = null;
+    activate(origin);
+    redraw();
+    display._gestureActive = true;
+    state.value = 1;
+    move(0.5);
+    expect(state.value).toBe(0.5);
+    move(0);
+    expect(state.value).toBe(1);
+    expect(state.gestureInProgress).toBe(false);
+});
+
+test('disable restores all monitor actors and disconnects the adjustment', () => {
+    const {group, move, state, position} = setupZoom();
+    const secondary = {index: 1, opacity: 213};
+    wm._workspaceAnimation._switchData = {monitors: [group, secondary]};
+    move(0.5);
+    expect(secondary.opacity).toBe(0);
+    extension.disable();
+    extension = null;
+    expect(secondary.opacity).toBe(213);
+    expect(group.opacity).toBe(255);
+    expect(state.value).toBe(0);
+    expect(position.handlers.size).toBe(0);
+    expect(group.handlers.size).toBe(0);
+});
+
+test('a return switch follows the whole interval and releases the overview at zero', () => {
+    const {state, position, move, origin, destination, activate} = setupZoom();
+    activate(origin);
+    redraw();
+    state.value = 1;
+    destination.list_windows = () => [makeWindow()];
+    global.workspace_manager.get_workspace_by_index = i => (i === 3 ? destination : origin);
+    const transition = {
+        get_interval: () => ({peek_initial_value: () => 0, peek_final_value: () => 3}),
+    };
+    position.get_transition = () => transition;
+    activate(destination);
+    move(1.5);
+    redraw();
+    expect(state.value).toBe(0.5);
+    expect(overview.hide).not.toHaveBeenCalled();
+    move(3);
+    position.get_transition = () => null;
+    redraw();
+    expect(overview._gestureEnd).toHaveBeenCalledWith(null, 0, 0);
+});
+
+test.each(['manual', 'app grid'])('leaves the %s overview alone during a swipe', mode => {
+    const {state, display, origin, destination, activate, move} = setupZoom();
+    overview.visible = mode === 'manual';
+    activate(origin);
+    redraw();
+    overview.dash.showAppsButton.checked = mode === 'app grid';
+    state.value = mode === 'manual' ? 1 : 2;
+    display._gestureActive = true;
+    destination.list_windows = () => [makeWindow()];
+    move(0.5);
+    expect(state.value).toBe(mode === 'manual' ? 1 : 2);
+    activate(destination);
+    display._gestureActive = false;
+    redraw();
+    expect(overview.hide).not.toHaveBeenCalled();
+    expect(overview._gestureEnd).not.toHaveBeenCalled();
+});
+
+test('an interrupted shortcut carries the current zoom into the next switch', () => {
+    const {state, group, activate, destination, move, position} = setupZoom();
+    activate(destination);
+    wm._workspaceAnimation._switchData = {monitors: [group], inProgress: true};
+    move(0.4);
+    group.emit('destroy');
+    const next = {...signals(), list_windows: () => []};
+    activate(next);
+    const replacement = {
+        ...group,
+        ...signals(),
+        opacity: 255,
+        progress: 0,
+        findClosestWorkspace: point => (point === 0 ? destination : next),
+    };
+    wm._workspaceAnimation._switchData = {monitors: [replacement], inProgress: true};
+    position.emit('notify::value');
+    expect(state.value).toBe(0.4);
+    replacement.progress = 0.5;
+    position.emit('notify::value');
+    expect(state.value).toBeCloseTo(0.7);
+    replacement.emit('destroy');
+    wm._workspaceAnimation._switchData = null;
+    redraw();
+    expect(overview._gestureEnd).toHaveBeenCalledTimes(1);
+});
+
+test('Super opens the grid from automatic Activities and the next press closes it', () => {
+    switchTo();
+    displaySignal = 'overlay-key';
+    overview.toggle();
+    expect(overview.dash.showAppsButton.checked).toBe(true);
+    expect(overview.visible).toBe(true);
+    overview.toggle();
+    expect(overview.visible).toBe(false);
+});
+
+test('Super preserves the normal toggle for a manually opened overview', () => {
+    displaySignal = 'overlay-key';
+    overview.toggle();
+    overview.toggle();
+    expect(overview.visible).toBe(false);
+    expect(overview.dash.showAppsButton.checked).toBe(false);
+});
+
+test.each(['click', 'search', 'disabled'])('keeps the native toggle for %s', scenario => {
+    switchTo();
+    if (scenario !== 'click') displaySignal = 'overlay-key';
+    if (scenario === 'search') overview.searchController.searchActive = true;
+    if (scenario === 'disabled') {
+        extension.disable();
+        extension = null;
+    }
+    overview.toggle();
+    expect(overview.visible).toBe(false);
+    expect(overview.dash.showAppsButton.checked).toBe(false);
 });
