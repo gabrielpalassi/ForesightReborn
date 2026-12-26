@@ -2,13 +2,22 @@
 
 Foresight Reborn makes empty workspaces immediately useful by opening the Activities overview automatically, keeping your apps and search ready for whatever comes next.
 
-It reacts to window and workspace events, so there is no polling and no configuration. The overview opens when you switch to an empty workspace or close its last window, and closes when you open a window or leave that workspace. An overview opened manually is never closed by the extension.
+On an empty workspace, Activities takes the place of the desktop. It stays open until you open a window or switch to an occupied workspace. Closing the last window brings Activities back. The extension responds to window and workspace events and requires no configuration.
+
+Press **Super** to open the app grid from the desktop or Activities. You can switch workspaces with the grid open. Press **Super** again or **Escape** to close it. Where you land depends on the current workspace.
+
+| Current workspace | After closing the app grid |
+| ----------------- | -------------------------- |
+| Empty             | Activities                 |
+| Occupied          | Desktop                    |
+
+During search, **Escape** clears the query first and returns to the view where you started typing. **Super** dismisses search and the grid in one step.
 
 ## Why Foresight Reborn?
 
 Foresight Reborn began as a response to long waits for important fixes in the original Foresight extension. It takes the original's useful idea further with more responsive maintenance and a smoother, more reliable experience:
 
-- Smoother workspace switching with the keyboard, touchpad, or mouse.
+- The overview zoom follows your touchpad swipe, keyboard switch, or scroll over the Activities button. Reversing a swipe reverses the zoom.
 - More reliable behavior across multiple monitors and primary-only workspaces.
 - Correct overview behavior when launching apps with keyboard shortcuts.
 - Better handling of splash screens, updaters, and other temporary windows.
@@ -27,7 +36,7 @@ Alternatively, install it directly from the GNOME Extensions website:
 
 ### Install from source
 
-Foresight Reborn supports GNOME Shell 46 through 51. Before installing, make sure the following tools are available:
+Foresight Reborn supports GNOME Shell 51 only. Before installing, make sure the following tools are available:
 
 - Bun 1.5.0 (the version pinned in `package.json`)
 - The `gnome-extensions` command-line tool, usually provided by your distribution's GNOME Shell package

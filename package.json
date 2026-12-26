@@ -4,7 +4,7 @@
   "packageManager": "bun@1.5.0",
   "scripts": {
     "all": "bun run build && bun run setup",
-    "build": "mkdir -p dist && gnome-extensions pack --force src -o dist/",
+    "build": "mkdir -p dist && gnome-extensions pack --force --extra-source=workspaceZoom.js src -o dist/",
     "setup": "gnome-extensions uninstall foresight-reborn@gabrielpalassi.github.io 2>/dev/null || true && gnome-extensions install --force dist/foresight-reborn@gabrielpalassi.github.io.shell-extension.zip",
     "start": "env MUTTER_DEBUG_DUMMY_MODE_SPECS=1256x768 dbus-run-session -- gnome-shell --nested",
     "start:multimonitor": "env MUTTER_DEBUG_NUM_DUMMY_MONITORS=2 dbus-run-session -- gnome-shell --nested",
