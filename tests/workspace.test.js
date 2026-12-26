@@ -24,17 +24,36 @@ const overview = {
         if (this.visible) this.hide();
         else this.show();
     },
-    searchController: {searchActive: false},
+    _modal: true,
+    _swipeTracker: {confirmSwipe: mock(() => {})},
+    showApps() {
+        this.show();
+        this.dash.showAppsButton.checked = true;
+    },
+    searchController: {
+        searchActive: false,
+        reset() {
+            this.searchActive = false;
+        },
+        _stageKeyController: {get_key: () => [0, 27]},
+        _onStageKeyPress() {
+            if (this.searchActive) this.reset();
+            else overview.hide();
+        },
+    },
     dash: {showAppsButton: {checked: false}},
     show: mock(() => {
         overview.visible = true;
     }),
     hide: mock(() => {
+        overview.dash.showAppsButton.checked = false;
         overview.visible = false;
         overview.emit('hidden');
     }),
 };
 
+const nativeHide = overview.hide;
+mock.module('gi://Clutter', () => ({default: {KEY_Escape: 27, EVENT_STOP: true}}));
 let displaySignal;
 mock.module('gi://GObject', () => ({
     default: {
@@ -56,7 +75,13 @@ mock.module('gi://Gio', () => ({
     },
 }));
 const layoutManager = {primaryIndex: 0, showOverview: mock(() => {}), hideOverview: mock(() => {})};
-mock.module('resource:///org/gnome/shell/ui/main.js', () => ({overview, wm, layoutManager}));
+mock.module('resource:///org/gnome/shell/ui/main.js', () => ({
+    overview,
+    wm,
+    layoutManager,
+    modalCount: 0,
+    sessionMode: {hasOverview: true},
+}));
 mock.module('resource:///org/gnome/shell/ui/windowManager.js', () => ({
     DESTROY_WINDOW_ANIMATION_TIME: closeDuration,
     DIALOG_DESTROY_WINDOW_ANIMATION_TIME: closeDuration,
@@ -64,9 +89,13 @@ mock.module('resource:///org/gnome/shell/ui/windowManager.js', () => ({
 mock.module('resource:///org/gnome/shell/extensions/extension.js', () => ({
     Extension: class {},
     InjectionManager: class {
+        restores = [];
+        clear() {
+            for (const restore of this.restores) restore();
+        }
         overrideMethod(target, name, create) {
             const original = target[name];
-            this.clear = () => (target[name] = original);
+            this.restores.push(() => (target[name] = original));
             target[name] = create(original);
         }
     },
@@ -132,8 +161,9 @@ beforeEach(() => {
         }),
     };
     overview.visible = false;
+    overview._overview = {controls: {}};
     overview.show.mockClear();
-    overview.hide.mockClear();
+    nativeHide.mockClear();
     extension = new Extension();
     extension.enable();
 });
@@ -203,12 +233,13 @@ test('rapid switches skip empty workspaces until the final destination settles',
 });
 
 test('launching an app leaves a manually reopened overview alone', () => {
-    switchTo();
+    switchTo(makeWindow());
+    overview.show();
     overview.hide();
-    overview.hide.mockClear();
+    nativeHide.mockClear();
     overview.visible = true;
     workspace.emit('window-added', makeWindow());
-    expect(overview.hide).not.toHaveBeenCalled();
+    expect(nativeHide).not.toHaveBeenCalled();
 });
 
 test('a replacement during the close animation prevents an overview flash', () => {
@@ -249,12 +280,12 @@ test.each(['window-type', 'skip-taskbar'])('waits for both hints when %s changes
     const order = ['window-type', 'skip-taskbar'];
     if (first === 'skip-taskbar') order.reverse();
     for (const property of order) {
-        expect(overview.hide).not.toHaveBeenCalled();
+        expect(nativeHide).not.toHaveBeenCalled();
         if (property === 'window-type') splash.type = WindowType.NORMAL;
         else splash.skip = false;
         splash.emit(`notify::${property}`);
     }
-    expect(overview.hide).toHaveBeenCalledTimes(1);
+    expect(nativeHide).toHaveBeenCalledTimes(1);
     expect(splash.handlers.size).toBe(0);
 });
 
@@ -262,7 +293,7 @@ test('a normal Discord updater hides the overview immediately', () => {
     switchTo();
     const win = makeWindow(updater);
     workspace.emit('window-added', win);
-    expect(overview.hide).toHaveBeenCalledTimes(1);
+    expect(nativeHide).toHaveBeenCalledTimes(1);
     expect(win.handlers.size).toBe(0);
 });
 
@@ -272,10 +303,10 @@ test('an updater marked skip-taskbar stays ignored even when its title changes',
     workspace.emit('window-added', win);
     win.title = 'Discord';
     win.emit('notify::title');
-    expect(overview.hide).not.toHaveBeenCalled();
+    expect(nativeHide).not.toHaveBeenCalled();
     win.skip = false;
     win.emit('notify::skip-taskbar');
-    expect(overview.hide).toHaveBeenCalledTimes(1);
+    expect(nativeHide).toHaveBeenCalledTimes(1);
 });
 
 test('watchers are removed on removal and workspace switch', () => {
@@ -331,7 +362,7 @@ test('a remaining native splash does not block the last real window closing', ()
     expect(overview.show).toHaveBeenCalledTimes(1);
     splash.type = WindowType.DIALOG;
     splash.emit('notify::window-type');
-    expect(overview.hide).toHaveBeenCalledTimes(1);
+    expect(nativeHide).toHaveBeenCalledTimes(1);
 });
 
 test('a splash becoming interactive leaves a manual overview alone', () => {
@@ -344,7 +375,7 @@ test('a splash becoming interactive leaves a manual overview alone', () => {
     jest.advanceTimersByTime(closeDuration);
     splash.skip = false;
     splash.emit('notify::skip-taskbar');
-    expect(overview.hide).not.toHaveBeenCalled();
+    expect(nativeHide).not.toHaveBeenCalled();
 });
 
 test('disabling disconnects startup signals', () => {
@@ -429,7 +460,7 @@ test('a discrete switch hands off the zoom once, after the workspace grab ends',
     expect(overview._gestureEnd).toHaveBeenCalledWith(null, 0, 1);
     expect(overview.show).not.toHaveBeenCalled();
     destination.emit('window-added', makeWindow());
-    expect(overview.hide).toHaveBeenCalledTimes(1);
+    expect(nativeHide).toHaveBeenCalledTimes(1);
 });
 
 test('inactive windows count during swipes even when Mutter hides them', () => {
@@ -480,7 +511,7 @@ test('a return switch follows the whole interval and releases the overview at ze
     move(1.5);
     redraw();
     expect(state.value).toBe(0.5);
-    expect(overview.hide).not.toHaveBeenCalled();
+    expect(nativeHide).not.toHaveBeenCalled();
     move(3);
     position.get_transition = () => null;
     redraw();
@@ -501,7 +532,7 @@ test.each(['manual', 'app grid'])('leaves the %s overview alone during a swipe',
     activate(destination);
     display._gestureActive = false;
     redraw();
-    expect(overview.hide).not.toHaveBeenCalled();
+    expect(nativeHide).not.toHaveBeenCalled();
     expect(overview._gestureEnd).not.toHaveBeenCalled();
 });
 
@@ -532,33 +563,87 @@ test('an interrupted shortcut carries the current zoom into the next switch', ()
     expect(overview._gestureEnd).toHaveBeenCalledTimes(1);
 });
 
-test('Super opens the grid from automatic Activities and the next press closes it', () => {
-    switchTo();
+function superKey() {
     displaySignal = 'overlay-key';
     overview.toggle();
+    displaySignal = null;
+}
+
+function escapeKey() {
+    overview.searchController._onStageKeyPress();
+}
+
+test.each([superKey, escapeKey])('grid dismissal uses the current workspace via %p', dismiss => {
+    switchTo(makeWindow());
+    superKey();
     expect(overview.dash.showAppsButton.checked).toBe(true);
-    expect(overview.visible).toBe(true);
-    overview.toggle();
-    expect(overview.visible).toBe(false);
-});
-
-test('Super preserves the normal toggle for a manually opened overview', () => {
-    displaySignal = 'overlay-key';
-    overview.toggle();
-    overview.toggle();
-    expect(overview.visible).toBe(false);
-    expect(overview.dash.showAppsButton.checked).toBe(false);
-});
-
-test.each(['click', 'search', 'disabled'])('keeps the native toggle for %s', scenario => {
     switchTo();
-    if (scenario !== 'click') displaySignal = 'overlay-key';
-    if (scenario === 'search') overview.searchController.searchActive = true;
-    if (scenario === 'disabled') {
-        extension.disable();
-        extension = null;
-    }
-    overview.toggle();
-    expect(overview.visible).toBe(false);
+    dismiss();
     expect(overview.dash.showAppsButton.checked).toBe(false);
+    expect(overview.visible).toBe(true);
+    superKey();
+    switchTo(makeWindow());
+    expect(overview.dash.showAppsButton.checked).toBe(true);
+    dismiss();
+    expect(overview.visible).toBe(false);
+});
+
+test('Super opens the grid from manual Activities and dismisses search directly', () => {
+    switchTo(makeWindow());
+    overview.show();
+    superKey();
+    expect(overview.dash.showAppsButton.checked).toBe(true);
+    overview.searchController.searchActive = true;
+    superKey();
+    expect(overview.searchController.searchActive).toBe(false);
+    expect(overview.visible).toBe(false);
+});
+
+test('Escape clears search before leaving the grid', () => {
+    switchTo(makeWindow());
+    superKey();
+    overview.searchController.searchActive = true;
+    escapeKey();
+    expect(overview.searchController.searchActive).toBe(false);
+    expect(overview.dash.showAppsButton.checked).toBe(true);
+    escapeKey();
+    expect(overview.visible).toBe(false);
+});
+
+test('empty workspaces resist Escape, clicks and hot corner dismissal until disable', () => {
+    redraw();
+    expect(overview.visible).toBe(true);
+    escapeKey();
+    overview.hide();
+    overview.toggle();
+    expect(nativeHide).not.toHaveBeenCalled();
+    extension.disable();
+    extension = null;
+    overview.hide();
+    expect(overview.visible).toBe(false);
+});
+
+test('a gesture bypassing hide restores Activities only if still empty', () => {
+    switchTo();
+    nativeHide();
+    redraw();
+    expect(overview.visible).toBe(true);
+    nativeHide();
+    workspace.list_windows = () => [makeWindow()];
+    redraw();
+    expect(overview.visible).toBe(false);
+});
+
+test('vertical swipes can reach the desktop only on occupied workspaces', () => {
+    const {confirmSwipe} = overview._swipeTracker;
+    switchTo();
+    confirmSwipe(800, [0, 1, 2], 1, 0);
+    const tracker = overview._swipeTracker;
+    switchTo(makeWindow());
+    overview.show();
+    confirmSwipe(800, [0, 1, 2], 1, 0);
+    extension.disable();
+    extension = null;
+    expect(tracker.confirmSwipe).toHaveBeenNthCalledWith(1, 800, [1, 2], 1, 1);
+    expect(tracker.confirmSwipe).toHaveBeenNthCalledWith(2, 800, [0, 1, 2], 1, 0);
 });

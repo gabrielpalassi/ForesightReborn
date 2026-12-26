@@ -4,6 +4,7 @@
 // Foresight was based on Show Application View When Workspace Empty by fawtytoo:
 // https://github.com/fawtytoo/GnomeShellExtensions
 
+import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Gio from 'gi://Gio';
@@ -37,26 +38,110 @@ class ForesightReborn {
             () => this._overviewActivatedByForesightReborn
         );
         this._injections = new InjectionManager();
-        this._injections.overrideMethod(Main.overview, 'toggle', original => () => {
-            // Shell handles sticky keys and double taps before calling toggle.
-            // Clicks and the hot corner also call toggle, outside overlay-key.
-            if (
-                this._overviewActivatedByForesightReborn &&
-                Main.overview.visible &&
-                !Main.overview.animationInProgress &&
-                !this._isAppGridVisible() &&
-                !Main.overview.searchController.searchActive &&
-                !this._zoom.switching
-            ) {
+        this._installNavigation();
+        this._connectSignals();
+        this._ensureOverview();
+    }
+
+    _installNavigation() {
+        const overview = Main.overview;
+        const search = overview.searchController;
+        // Shell dispatches quick repeated overlay presses through _shiftState.
+        // Leave other callers (hot corner, panel and keybindings) untouched.
+        const interceptSuper = (target, method) => {
+            this._injections.overrideMethod(target, method, original => (...args) => {
                 const hint = GObject.signal_get_invocation_hint(global.display);
-                if (hint && GObject.signal_name(hint.signal_id) === 'overlay-key') {
-                    Main.overview.dash.showAppsButton.checked = true;
+                if (!hint || GObject.signal_name(hint.signal_id) !== 'overlay-key')
+                    return original.apply(target, args);
+                this._toggleGrid();
+                return undefined;
+            });
+        };
+        interceptSuper(overview, 'toggle');
+        interceptSuper(overview._overview.controls, '_shiftState');
+
+        // A vertical overview swipe settles directly at a snap point, bypassing
+        // hide(). Keep the grid and Activities as the only empty-workspace stops.
+        const tracker = overview._swipeTracker;
+        this._injections.overrideMethod(
+            tracker,
+            'confirmSwipe',
+            original => (distance, points, progress, cancel) => {
+                if (overview.visible && progress >= 1 && !this._workspaceIsOccupied()) {
+                    points = points.filter(point => point > 0);
+                    cancel = Math.max(1, cancel);
+                }
+                original.call(tracker, distance, points, progress, cancel);
+            }
+        );
+
+        this._injections.overrideMethod(search, '_onStageKeyPress', original => () => {
+            // Let Shell clear search first and respect any nested modal.
+            if (
+                Main.modalCount <= 1 &&
+                !search.searchActive &&
+                this._isAppGridVisible() &&
+                search._stageKeyController.get_key()[1] === Clutter.KEY_Escape
+            ) {
+                this._dismiss();
+                return Clutter.EVENT_STOP;
+            }
+            return original.call(search);
+        });
+
+        this._injections.overrideMethod(overview, 'hide', original => {
+            this._nativeHide = original.bind(overview);
+            return () => {
+                // Never obstruct session changes, drag handoff or failed grabs.
+                if (
+                    overview.visible &&
+                    overview._modal &&
+                    !overview._inXdndDrag &&
+                    Main.sessionMode.hasOverview &&
+                    !this._workspaceIsOccupied()
+                ) {
+                    this._restOnOverview();
                     return;
                 }
-            }
-            original.call(Main.overview);
+                this._nativeHide();
+            };
         });
-        this._connectSignals();
+    }
+
+    _toggleGrid() {
+        const overview = Main.overview;
+        if (!overview.visible) overview.showApps();
+        else if (overview.searchController.searchActive || this._isAppGridVisible())
+            this._dismiss();
+        else overview.dash.showAppsButton.checked = true;
+    }
+
+    _dismiss() {
+        if (Main.overview.searchController.searchActive) Main.overview.searchController.reset();
+        if (this._workspaceIsOccupied()) this._nativeHide();
+        else this._restOnOverview();
+    }
+
+    _restOnOverview() {
+        Main.overview.dash.showAppsButton.checked = false;
+        this._overviewActivatedByForesightReborn = true;
+    }
+
+    _ensureOverview() {
+        // Shell gestures can finish via _hideDone without calling hide().
+        const generation = this._workspaceSwitchGeneration;
+        this._runBeforeRedraw(() => {
+            if (
+                generation !== this._workspaceSwitchGeneration ||
+                Main.overview.visible ||
+                !Main.sessionMode.hasOverview ||
+                Main.modalCount > 0 ||
+                Main.layoutManager._startingUp ||
+                this._zoom.switching
+            )
+                return;
+            if (!this._workspaceIsOccupied()) this._showOverview();
+        });
     }
 
     //
@@ -77,6 +162,7 @@ class ForesightReborn {
             () => {
                 this._zoom.stopReturn();
                 this._overviewActivatedByForesightReborn = false;
+                this._ensureOverview();
             },
             this
         );
@@ -241,7 +327,7 @@ class ForesightReborn {
     }
 
     _hideOverview() {
-        if (this._overviewActivatedByForesightReborn) Main.overview.hide();
+        if (this._overviewActivatedByForesightReborn) this._nativeHide();
     }
 
     _isWorkspaceWindow(window, includeHidden = false) {

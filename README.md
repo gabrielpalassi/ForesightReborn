@@ -2,9 +2,16 @@
 
 Foresight Reborn makes empty workspaces immediately useful by opening the Activities overview automatically, keeping your apps and search ready for whatever comes next.
 
-It reacts to window and workspace events, so there is no polling and no configuration. The overview opens when you switch to an empty workspace or close its last window, and closes when you open a window or leave that workspace. An overview opened manually is never closed by the extension.
+On an empty workspace, Activities takes the place of the desktop. It stays open until you open a window or switch to an occupied workspace. Closing the last window brings Activities back. The extension responds to window and workspace events and requires no configuration.
 
-When Foresight Reborn opens Activities, press **Super** to open the app grid. Press **Super** again to return to the desktop.
+Press **Super** to open the app grid from the desktop or Activities. You can switch workspaces with the grid open. Press **Super** again or **Escape** to close it. Where you land depends on the current workspace.
+
+| Current workspace | After closing the app grid |
+| ----------------- | -------------------------- |
+| Empty             | Activities                 |
+| Occupied          | Desktop                    |
+
+During search, **Escape** clears the query first and returns to the view where you started typing. **Super** dismisses search and the grid in one step.
 
 ## Why Foresight Reborn?
 
